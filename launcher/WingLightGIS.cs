@@ -4,7 +4,8 @@
 // .NET Framework 4 編譯器 (csc.exe) 編成專案根目錄的 WingLightGIS.exe，App 圖示嵌在 exe 裡。
 //
 // 做的事 (1～4 跟原本的 .bat 相同)：
-// 1. 建立 workspace_temp、config 資料夾。
+// 1. 建立 workspace_temp、config 資料夾；程式資料夾唯讀 (例如 C:\Program Files) 建不了就略過，
+//    主程式會改存到 %APPDATA% (core/env_runner.py)。
 // 2. 沒有 runtime\python.exe 時，問要不要執行 setup_portable_env.bat 建立環境。
 // 3. 只替主程式這個子行程設環境變數 (不動系統與使用者的環境變數)：清掉 PYTHONHOME (舊版 ArcMap 的
 //    Python 2.7 會設它)、PYTHONPATH 指到專案資料夾、UTF-8 與 GDAL 檔名編碼、PATH 前面加上 runtime 的各資料夾。
@@ -74,11 +75,9 @@ static class Launcher
             Directory.CreateDirectory(Path.Combine(root, "workspace_temp"));
             Directory.CreateDirectory(Path.Combine(root, "config"));
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            ShowError("沒辦法在程式資料夾裡建立 workspace_temp 或 config 資料夾。\n" +
-                      "程式資料夾可能是唯讀的 (例如放在 C:\\Program Files)，請把整個資料夾搬到可以寫入的位置。\n\n" + ex.Message);
-            return 1;
+            // 唯讀的程式資料夾：主程式自己會改用 %APPDATA%，照常啟動
         }
 
         if (!File.Exists(python) && !OfferSetup(root, python))

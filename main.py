@@ -21,6 +21,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from core.edition import EDITION  # noqa: E402
+
 # 配置全域日誌記錄格式
 logging.basicConfig(
     level=logging.INFO,
@@ -80,7 +82,7 @@ def _show_startup_error(title: str, message: str) -> None:
 
 def main() -> None:
     """主程式啟動入口函式。"""
-    logger.info("正在啟動 WingLightGIS。")
+    logger.info("正在啟動 %s。", EDITION.app_name)
     sanitize_runtime_environment()
 
     # 發佈自我測試：在單一執行個體檢查之前攔截，避免把報告檔名當成要開啟的圖資丟給已開啟視窗
@@ -97,10 +99,10 @@ def main() -> None:
     try:
         server = claim_or_hand_off(paths)
         if server is None:
-            logger.info("WingLightGIS 已經開著，%d 個檔案交給那一份。", len(paths))
+            logger.info("%s 已經開著，%d 個檔案交給那一份。", EDITION.app_name, len(paths))
             return
     except HandOffError as exc:
-        _show_startup_error("WingLightGIS", str(exc))
+        _show_startup_error(EDITION.app_name, str(exc))
         sys.exit(1)
     except Exception:
         # 判斷不了就照常開一份 (只是不能把之後開的檔交進來)
@@ -118,7 +120,7 @@ def main() -> None:
         logger.exception("應用程式啟動時發生未預期異常: %s", exc)
         _show_startup_error(
             "啟動錯誤",
-            f"WingLightGIS 啟動失敗：\n{exc}\n\n請確認是否已執行 setup_portable_env.bat 配置獨立執行環境。",
+            f"{EDITION.app_name} 啟動失敗：\n{exc}\n\n請確認程式資料夾完整 (runtime 資料夾要在)。",
         )
         sys.exit(1)
 

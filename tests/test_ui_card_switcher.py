@@ -13,7 +13,6 @@ from ui.theme_constants import BTN_PRIMARY, BTN_SECONDARY, T
 from ui.lab.tool_switcher import ToolCardSwitcher
 
 VECTOR_TOOLS = ["地籍交集清冊", "DXF分層與校正", "多檔合併", "亂碼與抽稀", "CSV轉點", "屬性拆檔"]
-# 「坡度與等高線」跟 DEM／DSM 裁切重複，不在切換列 (卡片照樣建立、不顯示)
 TERRAIN_TOOLS = ["兩期土方計算", "水保坡度分類", "斷面高程擷取", "集水區劃設"]
 
 
@@ -96,7 +95,7 @@ class TestCardSwitcher(IsolatedWorkspaceTestCase):
             switcher.show(name)
             self.app.update()
             self._assert_only_shown(switcher, name)
-            self.assertEqual(self.app.tab_terrain.card_slope_contours.winfo_manager(), "")
+        self.assertFalse(hasattr(self.app.tab_terrain, "card_slope_contours"), "「坡度與等高線」已刪掉")
 
     def test_clicking_segmented_button_switches_card(self) -> None:
         switcher = self.app.tab_terrain.tool_switcher
@@ -138,7 +137,14 @@ class TestCardSwitcher(IsolatedWorkspaceTestCase):
                         self.assertIn(colours, allowed, f"「{name}」的按鈕「{button.cget('text')}」沒有套用語意色")
                         if colours[0] == str(BTN_PRIMARY["fg_color"]):
                             primary_count += 1
-                self.assertGreaterEqual(primary_count, 1, f"「{name}」沒有主執行鈕")
+                self.assertEqual(primary_count, 1, f"「{name}」要有、而且只有一顆主色按鈕")
+
+    def test_card_titles_have_no_internal_codes(self) -> None:
+        for tab in (self.app.tab_vector, self.app.tab_terrain):
+            for name in tab.tool_switcher.tool_names:
+                for card in tab.tool_switcher.cards_of(name):
+                    title = card.grid_slaves(row=0, column=0)[0].cget("text")
+                    self.assertNotRegex(title, r"\[[AG]-\d", f"「{name}」的標題還有程式代號：{title}")
 
 
 if __name__ == "__main__":

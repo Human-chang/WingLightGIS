@@ -1,7 +1,7 @@
 """DXF 依幾何型別分層 整合測試 (tests/test_dxf_geometry_split.py)
 
 split_dxf_by_geometry_type 把 DXF 的點、線、面拆成同一個 GPKG 的三個圖層，
-強制 2D、保留 Layer 與 Text 欄位，並依來源座標系決策重投影。
+強制 2D、保留 Layer 與 Text 欄位 (點的高程存成 ELEV_Z，全部是 0 時不加)，並依來源座標系決策重投影。
 """
 
 from __future__ import annotations
@@ -87,10 +87,11 @@ class DxfGeometrySplitTest(IsolatedWorkspaceTestCase):
 
         expected_types = {"points": "Point", "lines": "MultiLineString", "polygons": "MultiPolygon"}
         expected_cad_layers = {"points": ["樁位", "樁位"], "lines": ["中心線"], "polygons": ["建物"]}
+        expected_fields = {"points": ["Layer", "Text", "ELEV_Z"], "lines": ["Layer", "Text"], "polygons": ["Layer", "Text"]}
         for layer, geometry_type in expected_types.items():
             info = geo_io.read_layer_info(result.output_gpkg, layer)
             self.assertEqual(info.epsg, 3826, layer)
-            self.assertEqual(info.field_names, ["Layer", "Text"], layer)
+            self.assertEqual(info.field_names, expected_fields[layer], layer)
             self.assertEqual(set(self._geometry_types(result.output_gpkg, layer)), {geometry_type}, layer)
             # 來源圖元帶 Z 值，成果一律是 2D
             self.assertEqual(set(self._coordinate_depths(result.output_gpkg, layer)), {2}, layer)
@@ -100,9 +101,26 @@ class DxfGeometrySplitTest(IsolatedWorkspaceTestCase):
         self.assertAlmostEqual(total_area(result.output_gpkg, "polygons"), 600.0, delta=0.01)
         points = geo_io.read_layer_info(result.output_gpkg, "points")
         self.assertAlmostEqual(points.extent[0], 250010.0, places=3)
+        # 點的幾何是 2D，高程存進欄位
+        self.assertEqual([row["ELEV_Z"] for row in attribute_rows(result.output_gpkg, "points")], [12.5, 13.5])
+        self.assertTrue(any("點的高程存在 ELEV_Z 欄位" in message for message in messages))
         self.assertTrue(any("點 2 個" in message and "線 1 個" in message and "面 1 個" in message for message in messages))
         self.assertEqual([p.name for p in self.work_temp.iterdir() if p.name.startswith("_dxf_split_")], [])
         self.assertEqual([p.name for p in self.out_dir.iterdir()], ["混合圖_layers.gpkg"])
+
+    def test_flat_points_get_no_elevation_field(self) -> None:
+        flat = [
+            ({"Layer": "樁位"}, point(250010.0, 2650010.0, 0.0)),
+            ({"Layer": "樁位"}, point(250020.0, 2650020.0, 0.0)),
+        ]
+        messages: List[str] = []
+
+        result = split_dxf_by_geometry_type(self._write_dxf("平面圖", flat), self.out_dir, text_callback=messages.append)
+
+        self.assertEqual(result.layer_feature_counts, {"points": 2})
+        self.assertEqual(geo_io.read_layer_info(result.output_gpkg, "points").field_names, ["Layer", "Text"])
+        self.assertEqual(set(self._coordinate_depths(result.output_gpkg, "points")), {2})
+        self.assertFalse(any("點的高程存在" in message for message in messages))
 
     def test_missing_geometry_types_produce_no_layer_and_rerun_replaces_output(self) -> None:
         dxf = self._write_dxf("混合圖", mixed_features())

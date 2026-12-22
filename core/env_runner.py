@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
+from core.edition import EDITION
+
 # 配置模組專用日誌記錄器
 logger = logging.getLogger("core.env_runner")
 if not logger.handlers:
@@ -239,7 +241,7 @@ _workspace_temp_override: Optional[Path] = None
 _config_dir_override: Optional[Path] = None
 _default_output_override: Optional[Path] = None
 _toolkit_writable_cache: Optional[bool] = None
-_APPDATA_DIR_NAME: str = "WingLightGIS"
+_APPDATA_DIR_NAME: str = EDITION.data_dir_name
 _DEFAULT_CONFIG_FILES: Tuple[str, ...] = ("recipes.json", "terrain_ramp.txt")
 
 
@@ -279,7 +281,9 @@ def is_toolkit_root_writable() -> bool:
 
 
 def _resolve_writable_base_dir() -> Path:
-    """程式目錄可寫入時回傳程式目錄，否則退回 %APPDATA%\\WingLightGIS。"""
+    """程式目錄可寫入時回傳程式目錄，否則退回 %APPDATA%\\WingLightGIS；per_user_data 的版本一律用 %APPDATA% (core/edition.py)。"""
+    if EDITION.per_user_data:
+        return get_appdata_root()
     return get_toolkit_root() if is_toolkit_root_writable() else get_appdata_root()
 
 

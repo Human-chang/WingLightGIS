@@ -192,6 +192,43 @@ class ScaleVectorCoordinatesTest(VectorEngineTestCase):
                     self.assertAlmostEqual(actual, expected, places=3)
                 self.assertEqual(attribute_rows(output)[0]["名稱"], "基地")
 
+    def test_dxf_keeps_cad_layers_text_and_big5_layer_names(self) -> None:
+        mm_geojson = write_geojson(
+            self.data_dir / "公釐圖.geojson",
+            [
+                ({"Layer": "道路中心線", "STYLE": None}, line((250000000, 2650000000), (250100000, 2650050000))),
+                (
+                    {"Layer": "樁號文字", "STYLE": 'LABEL(f:"Arial",t:"0K+020",s:2500g,a:30)'},
+                    {"type": "Point", "coordinates": [250010000, 2650010000]},
+                ),
+            ],
+        )
+        utf8 = self.data_dir / "公釐圖_utf8.dxf"
+        sql = 'SELECT geometry, "Layer", "STYLE" AS OGR_STYLE FROM "公釐圖"'
+        run_command(["ogr2ogr", "-f", "DXF", str(utf8), str(mm_geojson), "-dialect", "SQLITE", "-sql", sql], check=True)
+        # 臺灣 AutoCAD 存的 DXF：檔頭 ANSI_950、中文是 Big5
+        source = self.data_dir / "公釐圖.dxf"
+        source.write_bytes(utf8.read_bytes().decode("utf-8").replace("ANSI_1252", "ANSI_950", 1).encode("cp950"))
+        output = self.out_dir / "公尺圖.dxf"
+
+        crs_doctor.scale_vector_coordinates(source, output, 0.001)
+
+        rows = attribute_rows(output)
+        self.assertEqual([row["Layer"] for row in rows], ["道路中心線", "樁號文字"])
+        self.assertEqual(rows[1]["Text"], "0K+020")
+        for actual, expected in zip(geo_io.read_layer_info(output).extent, (250000.0, 2650000.0, 250100.0, 2650050.0)):
+            self.assertAlmostEqual(actual, expected, places=3)
+        # 檔頭 Big5；文字實體的字高 (群組碼 40) 2500 公釐跟著變成 2.5 公尺、角度不變
+        text = output.read_bytes().decode("cp950")
+        self.assertIn("ANSI_950", text)
+        pairs = [line.strip() for line in text.splitlines()]
+        mtext = pairs.index("MTEXT")
+        entity = dict(zip(pairs[mtext + 1:mtext + 40:2], pairs[mtext + 2:mtext + 41:2]))
+        self.assertEqual(entity["8"], "樁號文字")
+        self.assertEqual(entity["1"], "0K+020")
+        self.assertEqual(float(entity["40"]), 2.5)
+        self.assertEqual(float(entity["50"]), 30.0)
+
     def test_zero_scale_factor_is_rejected(self) -> None:
         with self.assertRaises(ToolkitError):
             crs_doctor.scale_vector_coordinates(self.parcels_geojson, self.out_dir / "x.gpkg", 0.0)
@@ -267,6 +304,46 @@ class CadastralReportTest(VectorEngineTestCase):
                 self.assertEqual(data["2"][1:], ["信義段", "2", 10000.0, 5000.0, 0.5, 50.0, 250125.0, 2650050.0])
                 totals = [sheet.cell(row=7, column=c).value for c in range(1, 8)]
                 self.assertEqual(totals, ["合計", "共計 2 筆地號", None, 20000.0, 10000.0, 1.0, 50.0])
+
+
+def ring_lines(x0: float, y0: float, x1: float, y1: float) -> List[Dict[str, Any]]:
+    """矩形的四條邊 (首尾相接的四條線，像 CAD 畫的範圍)。"""
+    return [line((x0, y0), (x1, y0)), line((x1, y0), (x1, y1)), line((x1, y1), (x0, y1)), line((x0, y1), (x0, y0))]
+
+
+class CadastralBoundaryFormatsTest(VectorEngineTestCase):
+    """10-2：工區邊界是 DXF (讀進來是線) 或 KML 時，交集前先整理成面；以前 DXF 直接給 -clipsrc 會失敗。"""
+
+    def test_dxf_boundary_uses_chosen_cad_layer(self) -> None:
+        # SITE 圍住宗地 1、2 各一半；NOISE 圍住宗地 3 (選錯圖層就會多列宗地 3)
+        features = [({"Layer": "SITE"}, geom) for geom in ring_lines(250050, 2649900, 250150, 2650200)]
+        features += [({"Layer": "NOISE"}, geom) for geom in ring_lines(259990, 2649990, 260110, 2650110)]
+        source = write_geojson(self.data_dir / "工區線.geojson", features)
+        dxf = self.data_dir / "工區線.dxf"
+        run_command(["ogr2ogr", "-f", "DXF", str(dxf), str(source)])
+
+        messages: List[str] = []
+        result = vector_ops.generate_cadastral_intersection_report(
+            dxf, self.parcels_as(".shp"), output_dir=self.out_dir / "SITE", boundary_layer="SITE",
+            text_callback=messages.append,
+        )
+        self.assertEqual(sorted(self.by_land_no(result.clipped_vector_path)), ["1", "2"])
+        self.assertEqual(result.total_clipped_area_m2, 10000.0)
+        self.assertIn("工區邊界 工區線.dxf (圖層「SITE」)，面積 30,000.00 m²", "".join(messages))
+
+        # 沒指定圖層 = 全部圖層 (同 dxf_lines_to_polygon_boundary)
+        result = vector_ops.generate_cadastral_intersection_report(dxf, self.parcels_as(".shp"), output_dir=self.out_dir / "全部")
+        self.assertEqual(sorted(self.by_land_no(result.clipped_vector_path)), ["1", "2", "3"])
+        self.assertEqual(result.total_clipped_area_m2, 20000.0)
+
+    def test_kml_boundary_is_reprojected_and_used(self) -> None:
+        kml = self.data_dir / "工區範圍.kml"
+        run_command(["ogr2ogr", "-f", "KML", "-t_srs", "EPSG:4326", str(kml), str(write_geojson(self.data_dir / "b.geojson", BOUNDARY))])
+        result = vector_ops.generate_cadastral_intersection_report(kml, self.parcels_as(".gpkg"), output_dir=self.out_dir)
+        rows = self.by_land_no(result.clipped_vector_path)
+        self.assertEqual(sorted(rows), ["1", "2"])
+        self.assertAlmostEqual(rows["1"]["CLIP_M2"], 5000.0, delta=1.0)
+        self.assertAlmostEqual(result.total_clipped_area_m2, 10000.0, delta=2.0)
 
 
 class SplitByAttributeTest(VectorEngineTestCase):

@@ -55,8 +55,8 @@ class TestTerrainOutputDirRows(IsolatedWorkspaceTestCase):
 
     def test_every_card_has_an_output_row_above_its_run_button(self) -> None:
         tab = self.tab
-        rows = [tab.out_earthwork, tab.out_slope_class, tab.out_terrain, tab.out_sections, tab.out_watershed]
-        self.assertEqual(len({id(row.entry) for row in rows}), 5)
+        rows = [tab.out_earthwork, tab.out_slope_class, tab.out_sections, tab.out_watershed]
+        self.assertEqual(len({id(row.entry) for row in rows}), 4)
         for row in rows:
             self.assertIsInstance(row, OutputDirRow)
             self.assertEqual(row.entry.get(), "")
@@ -78,23 +78,24 @@ class TestTerrainOutputDirRows(IsolatedWorkspaceTestCase):
         self.assertFalse(self.custom_dir.exists(), "只是選資料夾，還沒執行不該建立")
 
     def test_folder_and_file_rules(self) -> None:
-        row = self.tab.out_terrain
+        row = self.tab.out_slope_class
         source = self.data_dir / "hill.tif"
         self.assertEqual(row.folder_for(source, "土方成果"), self.data_dir.resolve() / "hill_土方成果")
-        self.assertEqual(row.file_for(self.data_dir / "hill_aspect.tif"), self.data_dir / "hill_aspect.tif")
+        self.assertEqual(row.file_for(self.data_dir / "hill_slope_pct.tif"), self.data_dir / "hill_slope_pct.tif")
         row.set(f'  "{self.custom_dir}"  ')
         self.assertEqual(row.folder_for(source, "土方成果"), self.custom_dir.resolve())
-        self.assertEqual(row.file_for(self.data_dir / "hill_aspect.tif"), self.custom_dir.resolve() / "hill_aspect.tif")
+        self.assertEqual(row.file_for(self.data_dir / "hill_slope_pct.tif"), self.custom_dir.resolve() / "hill_slope_pct.tif")
 
     def test_output_pointing_at_a_file_is_rejected_before_running(self) -> None:
         tab = self.tab
         dem = self._sloped_dem("hill.tif")
-        tab._set_entry(tab.entry_terrain_dem, str(dem))
+        tab._set_entry(tab.entry_ws_dem, str(dem))
+        tab._set_entry(tab.entry_ws_pour, "250100, 2650100")
         tab._set_entry(tab.entry_slope_dem, str(dem))
-        tab.out_terrain.set(str(dem))
+        tab.out_watershed.set(str(dem))
         tab.out_slope_class.set(str(dem))
         with mock.patch("ui.lab.tab_terrain_hydro.messagebox") as tab_box:
-            tab._handle_calc_slope_pct()
+            tab._handle_delineate_watershed()
             tab._handle_classify_slope()
             self.assertEqual(tab_box.showwarning.call_count, 2)
             self.assertIn("請改選資料夾", tab_box.showwarning.call_args[0][1])
@@ -126,25 +127,6 @@ class TestTerrainOutputDirRows(IsolatedWorkspaceTestCase):
         self.assertIn(f"成果資料夾: {self.custom_dir.resolve()}", message)
         self.assertEqual(len(list(self.custom_dir.glob("*.xlsx"))), 1)
         self.assertFalse((self.data_dir / "hill_坡度分類成果").exists())
-
-    def test_slope_aspect_contours_follow_chosen_folder_or_source(self) -> None:
-        tab = self.tab
-        dem = self._sloped_dem("hill.tif")
-        tab._set_entry(tab.entry_terrain_dem, str(dem))
-
-        # 留空：跟著來源檔走
-        self._run(tab._handle_calc_slope_pct)
-        self.assertTrue((self.data_dir / "hill_slope_pct.tif").exists())
-
-        tab.out_terrain.set(str(self.custom_dir))
-        message = self._run(tab._handle_calc_slope_pct)
-        self.assertIn(str(self.custom_dir.resolve() / "hill_slope_pct.tif"), message)
-        self._run(tab._handle_calc_aspect)
-        self._run(tab._handle_generate_contours)
-        for name in ("hill_slope_pct.tif", "hill_aspect.tif", "hill_contour_5m.shp"):
-            self.assertTrue((self.custom_dir / name).exists(), f"缺少 {name}")
-        self.assertFalse((self.data_dir / "hill_aspect.tif").exists())
-        self.assertFalse((self.data_dir / "hill_contour_5m.shp").exists())
 
     def test_cross_sections_write_into_chosen_folder(self) -> None:
         tab = self.tab

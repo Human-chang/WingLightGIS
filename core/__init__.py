@@ -29,7 +29,7 @@ if _lib_bin.exists():
     if _lib_bin_key not in {os.path.normcase(_item) for _item in _path_items}:
         os.environ["PATH"] = os.pathsep.join([str(_lib_bin)] + [_item for _item in _path_items if _item])
 
-__version__: Final[str] = "1.0.0"
+__version__: Final[str] = "1.0.1"
 __author__: Final[str] = "GIS Engineering Toolkit Development Team"
 
 __all__ = [

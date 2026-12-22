@@ -26,15 +26,18 @@ from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from core.edition import EDITION
+
 logger = logging.getLogger("ui.single_instance")
 
+# 自訂版本也用這個名稱 (使用者看不到)：名稱照程式資料夾算，不同資料夾的兩份本來就不會互相影響
 NAME_PREFIX: str = "WingLightGIS"
 # 第一份還在啟動 (電腦剛開機時最慢約 7.6 秒) 時，後開的最多等這麼久
 HANDOFF_TIMEOUT_S: float = 15.0
 RETRY_INTERVAL_S: float = 0.1
 MAX_MESSAGE_BYTES: int = 1 << 20
 ACK: bytes = b"ok"
-HANDOFF_FAILED_TEXT: str = "WingLightGIS 已經開著，但沒有回應，沒辦法把檔案交給它。請關掉那一份再開一次。"
+HANDOFF_FAILED_TEXT: str = f"{EDITION.app_name} 已經開著，但沒有回應，沒辦法把檔案交給它。請關掉那一份再開一次。"
 _ERROR_ALREADY_EXISTS = 183
 _ASFW_ANY = -1
 

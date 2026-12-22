@@ -28,6 +28,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from core import csv_points, geo_io
+from core.boundary_builder import BoundaryBuildResult, dxf_lines_to_polygon_boundary, import_boundary_file
 from core.clip_master import (
     CENTROID_X_FIELD,
     CENTROID_Y_FIELD,
@@ -68,12 +69,15 @@ _SPLIT_FIELD_TYPES: Tuple[str, ...] = ("String", "Integer", "Integer64", "Real")
 
 # DXF 依幾何型別分層：輸出圖層名 → (OGR_GEOMETRY 條件值, ogr2ogr 的輸出幾何參數)
 _DXF_GEOMETRY_LAYERS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
-    "points": (("POINT", "MULTIPOINT"), ("-explodecollections", "-nlt", "POINT")),
-    "lines": (("LINESTRING", "MULTILINESTRING"), ("-nlt", "MULTILINESTRING")),
-    "polygons": (("POLYGON", "MULTIPOLYGON"), ("-nlt", "MULTIPOLYGON")),
+    # 點先保留 Z (POINT25D)，再由 _dxf_points_with_elevation 把高程存成欄位、幾何轉 2D
+    "points": (("POINT", "MULTIPOINT"), ("-explodecollections", "-nlt", "POINT25D")),
+    "lines": (("LINESTRING", "MULTILINESTRING"), ("-dim", "XY", "-nlt", "MULTILINESTRING")),
+    "polygons": (("POLYGON", "MULTIPOLYGON"), ("-dim", "XY", "-nlt", "MULTIPOLYGON")),
 }
 # 分層時保留的 DXF 欄位 (CAD 圖層名與文字內容)
 _DXF_KEPT_FIELDS: Tuple[str, ...] = ("Layer", "Text")
+# 點的高程欄位：樁位、測點的高程在 DXF 裡是點的 Z；全部是 0 (平面圖) 時不加這個欄位
+DXF_POINT_ELEVATION_FIELD: str = "ELEV_Z"
 
 
 @dataclass
@@ -370,6 +374,36 @@ def _first_attribute_text(props: Dict[str, Any], candidates: Sequence[str]) -> s
     return ""
 
 
+def _cadastral_boundary(
+    boundary_path: Path,
+    output_gpkg: Path,
+    *,
+    boundary_layer: Optional[str],
+    target_srs: str,
+    assigned_srs: Optional[str],
+    text_callback: Optional[Callable[[str], None]],
+) -> BoundaryBuildResult:
+    """地籍交集的工區邊界整理成面 (規則同三個裁切工具)：DXF 的線轉成面 (預設閉鎖容許；boundary_layer 是 CAD 圖層，
+    None 表示全部圖層)；SHP、KML／KMZ 等取面與首尾相接的線 (boundary_layer 是檔案裡的圖層，None 時挑第一個有面的)。"""
+    if boundary_path.suffix.lower() == ".dxf":
+        return dxf_lines_to_polygon_boundary(
+            boundary_path,
+            output_gpkg,
+            cad_layer=boundary_layer,
+            target_srs=target_srs,
+            assigned_srs=assigned_srs,
+            text_callback=text_callback,
+        )
+    return import_boundary_file(
+        boundary_path,
+        output_gpkg,
+        layer_name=boundary_layer,
+        target_srs=target_srs,
+        assigned_srs=assigned_srs,
+        text_callback=text_callback,
+    )
+
+
 def generate_cadastral_intersection_report(
     master_boundary_path: Union[str, Path],
     cadastral_shapefile_path: Union[str, Path],
@@ -377,6 +411,7 @@ def generate_cadastral_intersection_report(
     output_dir: Optional[Union[str, Path]] = None,
     target_srs: str = f"EPSG:{EPSG_TWD97_121}",
     assigned_srs: Optional[str] = None,
+    boundary_layer: Optional[str] = None,
     progress_callback: Optional[Callable[[float, str], None]] = None,
     text_callback: Optional[Callable[[str], None]] = None,
 ) -> CadastralIntersectionResult:
@@ -388,7 +423,9 @@ def generate_cadastral_intersection_report(
     - RATIO_PCT: 劃入工區佔比 (CLIP_M2 / ORIG_M2 * 100%)
     - 輸出帶標題、千分位數字、背景填色與總計列之標準工程用地清冊 (.xlsx)。
 
-    地籍圖有座標系就用自己的；沒有時才採用 assigned_srs，未指派則依座標範圍推測。
+    工區邊界交集前先整理成面 (見 _cadastral_boundary)：DXF 直接當 -clipsrc 會讀成線而失敗。
+    boundary_layer：DXF 的 CAD 圖層，或 KML 等檔案裡的圖層。
+    地籍圖、工區邊界有座標系就用自己的；沒有時才採用 assigned_srs，未指派則依座標範圍推測。
     """
     start_time = time.time()
     bound_p = Path(master_boundary_path).resolve()
@@ -409,9 +446,20 @@ def generate_cadastral_intersection_report(
     # 1～2. 重投影後先記下每筆宗地的原始面積，再以工程邊界裁切並計算劃入面積、比例與形心
     #       (面積必須在裁切完成後才計算，否則得到的是裁切前的整筆面積)
     with geo_io.TempVectorFiles("cadastral") as tmp:
+        boundary = _cadastral_boundary(
+            bound_p,
+            tmp.new("boundary"),
+            boundary_layer=boundary_layer,
+            target_srs=target_srs,
+            assigned_srs=assigned_srs,
+            text_callback=text_callback,
+        )
+        if text_callback:
+            used = f" (圖層「{boundary_layer or boundary.layer_name}」)" if boundary_layer or boundary.layer_name else ""
+            text_callback(f"[地籍交集] 工區邊界 {bound_p.name}{used}，面積 {boundary.area_m2:,.2f} m²。\n")
         result_info = clip_vector_to_metrics_gpkg(
             cad_p,
-            bound_p,
+            boundary.gpkg_path,
             tmp,
             target_srs=target_srs,
             assigned_srs=assigned_srs,
@@ -659,6 +707,34 @@ def split_vector_by_attribute(
 # [G-05] DXF 依幾何型別 (點、線、面) 分層並強制 2D
 # ============================================================================
 
+def _dxf_points_with_elevation(
+    staged: geo_io.VectorLayerInfo,
+    output_gpkg: Path,
+    *,
+    text_callback: Optional[Callable[[str], None]] = None,
+) -> geo_io.VectorLayerInfo:
+    """把帶 Z 的點轉成 2D，Z 存進 ELEV_Z 欄位；所有點的 Z 都是 0 (平面圖) 時不加這個欄位。"""
+    geom = geo_io.quote_ident(staged.geometry_column)
+    select_items = [f"CastToXY({geom}) AS {geom}", *(geo_io.quote_ident(name) for name in _DXF_KEPT_FIELDS)]
+    elevation_item = f"ST_Z({geom}) AS {geo_io.quote_ident(DXF_POINT_ELEVATION_FIELD)}"
+    source_layer = geo_io.quote_ident(staged.layer_name)
+
+    geo_io.run_sql_to_gpkg(
+        staged.path, f"SELECT {', '.join([*select_items, elevation_item])} FROM {source_layer}", output_gpkg, "stage",
+        text_callback=text_callback,
+    )
+    elevations = [
+        row[DXF_POINT_ELEVATION_FIELD]
+        for row in geo_io.read_attribute_rows(output_gpkg, "stage", fields=[DXF_POINT_ELEVATION_FIELD])
+    ]
+    if not any(elevations):
+        geo_io.run_sql_to_gpkg(
+            staged.path, f"SELECT {', '.join(select_items)} FROM {source_layer}", output_gpkg, "stage",
+            text_callback=text_callback,
+        )
+    return geo_io.read_layer_info(output_gpkg, "stage")
+
+
 def split_dxf_by_geometry_type(
     dxf_path: Union[str, Path],
     output_dir: Optional[Union[str, Path]] = None,
@@ -669,7 +745,8 @@ def split_dxf_by_geometry_type(
 ) -> DxfGeometrySplitResult:
     """把 DXF 的圖元依點、線、面拆成同一個 GPKG 的 points / lines / polygons 三個圖層。
 
-    - 每個型別各跑一次 ogr2ogr -where "OGR_GEOMETRY IN (...)" -dim XY：Z 值一律捨棄，只留 Layer 與 Text 欄位。
+    - 每個型別各跑一次 ogr2ogr -where "OGR_GEOMETRY IN (...)"，只留 Layer 與 Text 欄位，成果一律是 2D。
+    - 點的高程 (Z) 存成 ELEV_Z 欄位 (全部是 0 時不加)；線與面的 Z 捨棄。
     - 沒有圖元的型別不產生圖層；不是點、線、面的圖元 (例如幾何集合) 會被略過並回報個數。
     - 封閉的聚合線在 DXF 裡仍是線，會歸在 lines；要把線圍成面請用 dxf_lines_to_polygon_boundary。
     - DXF 沒有座標系標籤：採用 assigned_srs，未指派則依座標範圍推測，再重投影到 target_srs。
@@ -704,9 +781,11 @@ def split_dxf_by_geometry_type(
                 target_srs=target_srs,
                 source_srs=srs_decision.s_srs,
                 # -nomd：不帶 DXF 檔頭變數，否則 GDAL 會在 GPKG 旁邊另外寫一個 .aux.xml
-                extra_args=["-where", where, "-dim", "XY", "-select", ",".join(_DXF_KEPT_FIELDS), "-nomd", *geometry_args],
+                extra_args=["-where", where, "-select", ",".join(_DXF_KEPT_FIELDS), "-nomd", *geometry_args],
                 text_callback=text_callback,
             )
+            if layer_name == "points" and staged.feature_count > 0:
+                staged = _dxf_points_with_elevation(staged, temp_files.new("points_z"), text_callback=text_callback)
             if staged.feature_count > 0:
                 layer_counts[layer_name] = staged.feature_count
                 staged_layers.append((layer_name, staged.path))
@@ -723,6 +802,8 @@ def split_dxf_by_geometry_type(
         labels = {"points": "點", "lines": "線", "polygons": "面"}
         summary = "、".join(f"{labels[name]} {count} 個" for name, count in layer_counts.items())
         text_callback(f"[DXF 分層] {in_dxf.name} 已分層並轉為 2D: {summary}，輸出至 {out_gpkg.name}。\n")
+        if "points" in layer_counts and DXF_POINT_ELEVATION_FIELD in geo_io.read_layer_info(out_gpkg, "points").field_names:
+            text_callback(f"[DXF 分層] 點的高程存在 {DXF_POINT_ELEVATION_FIELD} 欄位。\n")
         if skipped_count:
             text_callback(f"[注意] 有 {skipped_count} 個圖元不是點、線、面 (例如幾何集合)，已略過。\n")
 

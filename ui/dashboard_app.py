@@ -33,7 +33,7 @@ import customtkinter as ctk
 from core.env_runner import check_environment_health
 from ui import drag_drop
 from ui.app_icon import apply_window_icon
-from ui.app_info import APP_NAME
+from ui.app_info import APP_NAME, SHOW_ABOUT
 from ui.icons import icon
 from ui.launcher_link import notify_launcher
 from ui.panel_inspector import PanelInspector
@@ -319,7 +319,10 @@ class GisMasterToolkitApp(ctk.CTk):
             self._update_lab_item()
         self.btn_theme = self.sidebar.add_bottom_item("", "sun", self.toggle_appearance)
         self._update_theme_item()
-        self.btn_about = self.sidebar.add_bottom_item("關於", "info", self.open_about)
+        # 自訂版本可以不顯示「關於」(core/edition.py)
+        self.btn_about: Optional[ctk.CTkButton] = (
+            self.sidebar.add_bottom_item("關於", "info", self.open_about) if SHOW_ABOUT else None
+        )
         self.about_window: Optional[AboutDialog] = None
         # 跟著 Windows 時，系統切換深淺色也要更新這一項
         ctk.AppearanceModeTracker.add(self._on_appearance_changed, self)

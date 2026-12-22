@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import codecs
 import logging
 import math
 import os
@@ -904,6 +905,64 @@ def convert_twd67_raster_to_twd97(
 # [G-03] CAD (.dxf) 單位縮放與 GCP 控制點一階仿射變換
 # ============================================================================
 
+# GDAL 寫出的 DXF 檔頭是 ANSI_1252、中文卻是 UTF-8 位元組；跟 core/dem_products.py 的等高線 DXF 一樣
+# 改標 ANSI_950 並整份轉成 Big5，臺灣的 AutoCAD 開啟時中文圖層名才不會亂碼
+_DXF_GDAL_CODEPAGE: str = "ANSI_1252"
+_DXF_BIG5_CODEPAGE: str = "ANSI_950"
+# DXF 文字實體，群組碼 40 是字高
+_DXF_TEXT_ENTITIES: Tuple[str, ...] = ("TEXT", "MTEXT")
+
+
+def _dxf_unicode_escape(error: UnicodeEncodeError) -> Tuple[str, int]:
+    """Big5 沒有的字改寫成 AutoCAD 認得的 \\U+XXXX。"""
+    chars = error.object[error.start:error.end]
+    return "".join(f"\\U+{ord(char):04X}" for char in chars), error.end
+
+
+codecs.register_error("dxf_unicode_escape", _dxf_unicode_escape)
+
+
+def _scale_dxf_text_heights(dxf_text: str, factor: float) -> str:
+    """TEXT／MTEXT 的字高 (群組碼 40) 乘上倍率；DXF 是「群組碼、值」兩行一組。"""
+    lines = dxf_text.splitlines(keepends=True)
+    entity = ""
+    for index in range(0, len(lines) - 1, 2):
+        code = lines[index].strip()
+        value_line = lines[index + 1]
+        if code == "0":
+            entity = value_line.strip()
+        elif code == "40" and entity in _DXF_TEXT_ENTITIES:
+            ending = value_line[len(value_line.rstrip("\r\n")):]
+            lines[index + 1] = f"{float(value_line) * abs(factor):.10g}{ending}"
+    return "".join(lines)
+
+
+def _scale_dxf_to_dxf(
+    in_dxf: Path,
+    out_dxf: Path,
+    factor: float,
+    *,
+    progress_callback: Optional[Callable[[float, str], None]] = None,
+    text_callback: Optional[Callable[[str], None]] = None,
+) -> CommandResult:
+    """DXF 直接縮放成 DXF，不經暫存 GPKG：保留 CAD 圖層、顏色與文字 (OGR_STYLE)，文字的字高也乘上倍率。"""
+    with geo_io.TempVectorFiles("scale") as tmp:
+        utf8_dxf = tmp.new("utf8", suffix=".dxf")
+        sql = f'SELECT ScaleCoords(geometry, {factor!r}, {factor!r}) AS geometry, "Layer", OGR_STYLE FROM entities'
+        result = run_command(
+            ["ogr2ogr", "-f", "DXF", str(utf8_dxf), str(in_dxf), "-dialect", "SQLITE", "-sql", sql],
+            progress_callback=progress_callback,
+            text_callback=text_callback,
+            check=True,
+        )
+        text = _scale_dxf_text_heights(utf8_dxf.read_bytes().decode("utf-8"), factor)
+        if _DXF_GDAL_CODEPAGE not in text:
+            raise ToolkitError(f"DXF 檔頭找不到字碼頁 {_DXF_GDAL_CODEPAGE}，無法轉成 Big5。")
+        text = text.replace(_DXF_GDAL_CODEPAGE, _DXF_BIG5_CODEPAGE, 1)
+        out_dxf.write_bytes(text.encode("cp950", errors="dxf_unicode_escape"))
+    return result
+
+
 def scale_vector_coordinates(
     input_path: Union[str, Path],
     output_path: Union[str, Path],
@@ -917,6 +976,7 @@ def scale_vector_coordinates(
 
     來源先正規化成暫存 GPKG (幾何欄位固定為 geom)，SQL 才不必猜來源的幾何欄位名與圖層名；
     輸出格式依 output_path 的副檔名決定。回傳值為縮放那一步的 CommandResult。
+    DXF 縮放成 DXF 另走 _scale_dxf_to_dxf：經過 GPKG 會丟掉 CAD 圖層與文字。
     """
     in_p = Path(input_path).resolve()
     out_p = Path(output_path).resolve()
@@ -925,6 +985,9 @@ def scale_vector_coordinates(
     factor = float(scale_factor)
     if not math.isfinite(factor) or factor == 0.0:
         raise ToolkitError(f"縮放倍率必須是非零的有限數值: {scale_factor}")
+
+    if in_p.suffix.lower() == ".dxf" and out_p.suffix.lower() == ".dxf":
+        return _scale_dxf_to_dxf(in_p, out_p, factor, progress_callback=progress_callback, text_callback=text_callback)
 
     with geo_io.TempVectorFiles("scale") as tmp:
         staged = geo_io.stage_vector_to_gpkg(

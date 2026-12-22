@@ -2,7 +2,8 @@
 
 1. 網格陣列讀寫 (_read_geotiff_to_numpy / _write_numpy_to_geotiff)：非正方形像元、沒有 NoData 的來源。
 2. [A-02] 坡度分級的自訂門檻：等級代碼不是 1 與 6、順序顛倒、門檻不相接。
-3. [A-01] 土方：兩期 DEM 範圍不同時只算重疊區、完全不重疊時拋錯、Excel 淨土方差備註。
+3. [A-01] 土方：兩期 DEM 範圍不同時只算重疊區 (結果與報表寫出占各期幾 %)、完全不重疊時拋錯、Excel 淨土方差備註。
+4. [A-04] 集水區：WhiteboxTools 的開場框與進度行不進處理紀錄。
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from core import geo_io
 from core.env_runner import ToolkitError
 from core.terrain_lab import (
     _read_geotiff_to_numpy,
+    _without_wbt_noise,
     _write_numpy_to_geotiff,
     calculate_earthwork,
     classify_slope_soil_conservation,
@@ -193,12 +195,69 @@ class EarthworkExtentTest(IsolatedWorkspaceTestCase):
         self.assertIn("正值：填方大於挖方，土方不足需借土運入", net_note)
         self.assertIn("負值：挖方大於填方，有剩餘土方需外運", net_note)
 
+        # 只算到兩期各一半：結果、報表都要寫出來
+        expected_note = "只算兩期都有資料的範圍：占前期的 50.0%、後期的 50.0%"
+        self.assertEqual(result.coverage_note, expected_note)
+        self.assertEqual(sheet.cell(row=5, column=1).value, "有效計算面積")
+        self.assertIn(expected_note, sheet.cell(row=5, column=2).value)
+
+    def test_same_extent_has_no_coverage_note(self) -> None:
+        before = write_dem(self.data_dir / "前期.tif", np.full((20, 20), 100.0, dtype=np.float32))
+        after = write_dem(self.data_dir / "後期.tif", np.full((20, 20), 101.0, dtype=np.float32))
+        messages = []
+
+        result = calculate_earthwork(
+            before, after, output_diff_raster=self.out_dir / "dz.tif", output_excel_path=self.out_dir / "dz.xlsx",
+            text_callback=messages.append,
+        )
+
+        self.assertEqual(result.coverage_note, "")
+        self.assertFalse(any("只算兩期都有資料" in message for message in messages))
+
     def test_non_overlapping_dems_are_rejected(self) -> None:
         before = write_dem(self.data_dir / "前期.tif", np.full((10, 10), 100.0, dtype=np.float32))
         after = write_dem(self.data_dir / "後期.tif", np.full((10, 10), 101.0, dtype=np.float32), origin_x=ORIGIN_X + 500.0)
 
         with self.assertRaises(ToolkitError):
             calculate_earthwork(before, after, output_diff_raster=self.out_dir / "dz.tif", output_excel_path=self.out_dir / "dz.xlsx")
+
+
+class WhiteboxLogFilterTest(unittest.TestCase):
+    """[A-04] WhiteboxTools 的開場框與進度行不進處理紀錄。"""
+
+    def test_banner_and_progress_lines_are_dropped(self) -> None:
+        lines = [
+            "[EXEC] whitebox_tools.exe --run=BreachDepressionsLeastCost\n",
+            "*****************************************\n",
+            "* Welcome to BreachDepressionsLeastCost *\n",
+            "* Powered by WhiteboxTools              *\n",
+            "* www.whiteboxgeo.com                   *\n",
+            "Reading data...\n",
+            "Finding pits: 37%\n",
+            "Progress: 0%\n",
+            "Progress: 100%\n",
+            "No depressions found. Process ending...\n",
+            "Num. solved pits: 0\n",
+            "Saving data...\n",
+            "Output file written\n",
+            "Elapsed Time (excluding I/O): 0.0s\n",
+            "[STDERR] Error: The input file could not be read.\n",
+        ]
+        kept = []
+        callback = _without_wbt_noise(kept.append)
+        for text in lines:
+            callback(text)
+
+        self.assertEqual(
+            kept,
+            [
+                "[EXEC] whitebox_tools.exe --run=BreachDepressionsLeastCost\n",
+                "No depressions found. Process ending...\n",
+                "Num. solved pits: 0\n",
+                "[STDERR] Error: The input file could not be read.\n",
+            ],
+        )
+        self.assertIsNone(_without_wbt_noise(None))
 
 
 if __name__ == "__main__":

@@ -15,10 +15,12 @@ import sys
 import tkinter as tk
 from pathlib import Path
 
+from core.edition import EDITION
+
 logger = logging.getLogger("ui.app_icon")
 
 APP_ICON_PATH: Path = Path(__file__).resolve().parent.parent / "assets" / "app_icon.ico"
-APP_USER_MODEL_ID: str = "HumanChang.WingLightGIS"
+APP_USER_MODEL_ID: str = EDITION.app_user_model_id
 
 
 def set_app_user_model_id() -> bool:

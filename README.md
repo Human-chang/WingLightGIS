@@ -47,10 +47,10 @@
 
 ## 下載與使用
 
-1. 前往 [Releases 頁面](https://github.com/Human-chang/WingLightGIS/releases) 下載最新綠色免安裝壓縮檔 **`WingLightGIS-v1.0.0.zip`**。
+1. 前往 [Releases 頁面](https://github.com/Human-chang/WingLightGIS/releases) 下載最新綠色免安裝壓縮檔 **`WingLightGIS-v1.0.1.zip`**。
    - **壓縮檔大小**：約 `111.0 MB`
    - **解壓後大小**：約 `331.2 MB`
-   - **實測啟動時間**：啟動畫面 `0.10 秒`、主視窗出現 `1.27～1.29 秒`（打包後執行檔暖機 1 次＋連續實測 3 次：`1.29／1.27／1.29 秒`；首次冷啟動／暖機約 `2.97 秒`）
+   - **實測啟動時間**：啟動畫面 `0.10 秒`、主視窗出現 `1.16～1.17 秒`（打包後執行檔暖機後連續實測 3 次：`1.17／1.16／1.17 秒`；剛解壓縮的前兩次較慢，約 `3.86`、`2.74 秒`）
 2. 完整解壓縮到任意本機資料夾（例如 `D:\Tools\WingLightGIS`），直接點兩下 **`WingLightGIS.exe`** 即可使用。
    - 設定檔（`config\WingLightGIS.json`、`recipes.json`）、暫存檔（`workspace_temp\`）與預設輸出目錄（`outputs\`）皆在程式資料夾內；若放在無寫入權限的目錄（例如 `C:\Program Files\WingLightGIS`），會自動改存至 `%APPDATA%\WingLightGIS\`。
 3. **Windows Defender SmartScreen 提醒**：

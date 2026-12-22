@@ -3,7 +3,7 @@
 嚴格遵守專案規格書第 0 節與第 3.4 節鐵律：
 1. 嚴禁使用 geopandas, rasterio, shapely, pyproj, arcpy。
 2. 允許使用：numpy (高程矩陣運算與土方統計)、openpyxl (土方與水保坡度報表輸出)、Pillow。
-3. [G-14] 地形衍生分析：調用 gdaldem slope (支援切換百分比 % 與角度 °)、aspect、hillshade、TRI、TPI、roughness。
+3. [G-14] 坡度：調用 gdaldem slope (支援切換百分比 % 與角度 °)，給水保坡度分類用。
 4. [G-15] 等高線抽繪：調用 gdal_contour 依指定間距產出帶 ELEV 高程屬性之 SHP 或 DXF。
 5. [A-01] 兩期 DEM 高程差 (Delta Z) 與挖填土方計算：
    - 將前期與後期 DEM 以相同網格矩陣對齊 (gdalwarp -tap -tr -cutline)。
@@ -13,7 +13,7 @@
    - 呼叫 gdal_polygonize 轉為多邊形向量，利用 openpyxl 輸出含面積 (ha, m²) 與佔比之標準規範清冊。
 7. [A-03] 路線縱橫斷面地面高程自動擷取：
    - 依道路中心線與指定樁號間距 (如 20m) 內插里程樁號與法線橫斷面點。
-   - 調用 gdallocationinfo 批次高速查詢地面高程，匯出樁號高程表 (CSV/Excel) 與斷面點位向量圖資。
+   - 調用 gdallocationinfo 批次查詢地面高程 (雙線性內插)，匯出樁號高程表 (CSV/Excel) 與斷面點位向量圖資。
 8. [A-04] 水文集水區劃設 (WhiteboxTools CLI)：
    - 串接 whitebox_tools 原生執行檔執行填窪、D8 流向、匯流累積與出水口捕捉上游集水區圈繪。
 """
@@ -87,6 +87,7 @@ class EarthworkResult:
     duration_seconds: float
     color_raster_path: Optional[Path] = None  # 紅藍色階圖 (RGBA)：挖方紅、填方藍、無變化白
     color_range_m: float = 0.0                # 色階兩端對應的高程差 (±公尺)
+    coverage_note: str = ""                   # 兩期有資料的範圍不同、只算了重疊部分時的說明；範圍一致時為空字串
 
 
 @dataclass
@@ -132,7 +133,7 @@ class WatershedResult:
 
 
 # ============================================================================
-# [G-14] 地形衍生計算 (gdaldem 坡度、坡向、陰影與粗糙度)
+# [G-14] 坡度 (gdaldem slope，水保坡度分類用)
 # ============================================================================
 
 def calculate_slope(
@@ -169,66 +170,6 @@ def calculate_slope(
 
     run_command(cmd, text_callback=text_callback, check=True)
     return out_slope
-
-
-def calculate_aspect(
-    dem_path: Union[str, Path],
-    output_path: Union[str, Path],
-    *,
-    compute_edges: bool = True,
-    text_callback: Optional[Callable[[str], None]] = None,
-) -> Path:
-    """呼叫 gdaldem aspect 計算坡向網格 (0°~360°，0° 為正北，順時針)。"""
-    in_dem = Path(dem_path).resolve()
-    out_aspect = Path(output_path).resolve()
-    out_aspect.parent.mkdir(parents=True, exist_ok=True)
-
-    cmd = [
-        "gdaldem", "aspect",
-        str(in_dem),
-        str(out_aspect),
-        "-co", "COMPRESS=LZW",
-    ]
-    if compute_edges:
-        cmd.append("-compute_edges")
-
-    if text_callback:
-        text_callback("[地形分析] 正在計算地形坡向網格 (Aspect)。\n")
-
-    run_command(cmd, text_callback=text_callback, check=True)
-    return out_aspect
-
-
-def calculate_terrain_indices(
-    dem_path: Union[str, Path],
-    output_path: Union[str, Path],
-    index_type: str = "TRI",  # "TRI" (地形崎嶇度), "TPI" (位置指數), "roughness" (粗糙度)
-    *,
-    compute_edges: bool = True,
-    text_callback: Optional[Callable[[str], None]] = None,
-) -> Path:
-    """呼叫 gdaldem 計算 TRI, TPI 或 Roughness 地形特徵指數。"""
-    in_dem = Path(dem_path).resolve()
-    out_idx = Path(output_path).resolve()
-    out_idx.parent.mkdir(parents=True, exist_ok=True)
-
-    valid_types = {"TRI", "TPI", "roughness"}
-    clean_type = index_type if index_type in valid_types else "TRI"
-
-    cmd = [
-        "gdaldem", clean_type,
-        str(in_dem),
-        str(out_idx),
-        "-co", "COMPRESS=LZW",
-    ]
-    if compute_edges:
-        cmd.append("-compute_edges")
-
-    if text_callback:
-        text_callback(f"[地形分析] 正在計算地形指標 ({clean_type})。\n")
-
-    run_command(cmd, text_callback=text_callback, check=True)
-    return out_idx
 
 
 # ============================================================================
@@ -472,6 +413,18 @@ def render_earthwork_color_relief(
     return out_p
 
 
+# 兩期各自有資料的面積，被算到的比例低於這個值才提醒 (網格對齊時邊緣差一列不算)
+_EARTHWORK_COVERAGE_WARN_RATIO: float = 0.99
+
+
+def _earthwork_coverage_note(effective_area_m2: float, before_area_m2: float, after_area_m2: float) -> str:
+    """兩期都有資料的面積占前期、後期各自有資料面積的比例；任一期低於 99% 時回傳說明，否則回傳空字串。"""
+    ratios = [effective_area_m2 / area if area > 0 else 1.0 for area in (before_area_m2, after_area_m2)]
+    if min(ratios) >= _EARTHWORK_COVERAGE_WARN_RATIO:
+        return ""
+    return f"只算兩期都有資料的範圍：占前期的 {ratios[0]:.1%}、後期的 {ratios[1]:.1%}"
+
+
 def calculate_earthwork(
     before_dem_path: Union[str, Path],
     after_dem_path: Union[str, Path],
@@ -644,6 +597,15 @@ def calculate_earthwork(
     mean_dz = float(np.mean(dz_valid))
     effective_area_m2 = float(valid_count * cell_area)
 
+    # 兩期範圍或缺資料的地方不同時只算重疊的部分，要讓使用者知道
+    def _data_area_m2(mat: np.ndarray) -> float:
+        has_data = (mat > -9000.0) & (~np.isnan(mat)) & (mat != nodata_val)
+        return float(np.count_nonzero(has_data) * cell_area)
+
+    coverage_note = _earthwork_coverage_note(effective_area_m2, _data_area_m2(mat_before), _data_area_m2(mat_after))
+    if coverage_note and text_callback:
+        text_callback(f"[注意] 土方{coverage_note}\n")
+
     # 5. 輸出高程差 Delta Z GeoTIFF 檔案
     header["nrows"] = min_rows
     header["ncols"] = min_cols
@@ -691,7 +653,10 @@ def calculate_earthwork(
         ("前期 DEM 檔案名稱", in_before.name),
         ("後期 DEM 檔案名稱", in_after.name),
         ("網格像元解析度", f"{res:g} m × {res:g} m"),
-        ("有效計算面積", f"{effective_area_m2:,.2f} m² ({effective_area_m2 / 10000.0:,.4f} 公頃)"),
+        (
+            "有效計算面積",
+            f"{effective_area_m2:,.2f} m² ({effective_area_m2 / 10000.0:,.4f} 公頃)" + (f"；{coverage_note}" if coverage_note else ""),
+        ),
     ]
 
     for r_idx, (lbl, val) in enumerate(report_meta, start=2):
@@ -767,6 +732,7 @@ def calculate_earthwork(
         duration_seconds=duration,
         color_raster_path=final_color_tif,
         color_range_m=round(color_range_m, 3),
+        coverage_note=coverage_note,
     )
 
 
@@ -1123,19 +1089,20 @@ def _station_label(distance_m: float) -> str:
     return f"{km}K+{rounded - km * 1000:06.2f}"
 
 
-def _sample_dem_elevations(
+def _query_dem_values(
     dem_path: Path,
     points: Sequence[Tuple[float, float]],
     nodata_value: Optional[float],
+    resampling: str,
 ) -> List[Optional[float]]:
-    """以 gdallocationinfo 批次查詢各點的 DEM 高程；落在 DEM 範圍外或 NoData 的點回傳 None。
+    """呼叫一次 gdallocationinfo -r <resampling> 查詢各點高程；範圍外、NoData 或無效值回傳 None。
 
     -valonly 對範圍外的點輸出空行 (而且只要有一點在範圍外 returncode 就是 1)，
     所以不能看 returncode、也不能濾掉空行：輸出要逐行對回輸入的點。
     """
     coords_text = "".join(f"{x:.4f} {y:.4f}\n" for x, y in points)
     result = run_command(
-        ["gdallocationinfo", "-valonly", "-geoloc", str(dem_path)],
+        ["gdallocationinfo", "-valonly", "-geoloc", "-r", resampling, str(dem_path)],
         input_text=coords_text,
         check=False,
     )
@@ -1146,7 +1113,7 @@ def _sample_dem_elevations(
             f"STDERR: {result.stderr.strip()}"
         )
 
-    elevations: List[Optional[float]] = []
+    values: List[Optional[float]] = []
     for value_text in value_lines:
         value_text = value_text.strip()
         try:
@@ -1158,7 +1125,27 @@ def _sample_dem_elevations(
             or (nodata_value is not None and math.isclose(value, nodata_value, rel_tol=1e-9, abs_tol=1e-6))
         ):
             value = None
-        elevations.append(value)
+        values.append(value)
+    return values
+
+
+def _sample_dem_elevations(
+    dem_path: Path,
+    points: Sequence[Tuple[float, float]],
+    nodata_value: Optional[float],
+) -> List[Optional[float]]:
+    """批次查詢各點的 DEM 高程 (雙線性內插)；落在 DEM 範圍外或 NoData 的點回傳 None。
+
+    以前取「點所在那一格」的值，誤差最多約半格 × 坡度 (5 m 網格、5% 坡差 0.12 m)，所以改用內插。
+    內插用到的四格有一格是 NoData 時 GDAL 整個回傳 NoData，這些點再查一次所在格的值補上，
+    不會因為改用內插而多出空白；離 DEM 邊緣不到半格的點 GDAL 取邊緣格的值。
+    """
+    elevations = _query_dem_values(dem_path, points, nodata_value, "bilinear")
+    missing = [index for index, value in enumerate(elevations) if value is None]
+    if missing:
+        fallback = _query_dem_values(dem_path, [points[index] for index in missing], nodata_value, "nearest")
+        for index, value in zip(missing, fallback):
+            elevations[index] = value
     return elevations
 
 
@@ -1411,6 +1398,25 @@ def extract_road_profile_and_cross_sections(
 # [A-04] 水文集水區劃設 (WhiteboxTools CLI)
 # ============================================================================
 
+# WhiteboxTools 每一步都印 4 行開場框、40 多行「Finding pits: 37%」「Progress: 0%」與讀寫檔訊息，
+# 處理紀錄只留 [EXEC] 指令、錯誤與有內容的結果 (例如 Num. solved pits)
+_WBT_NOISE_LINE = re.compile(
+    r"^(?:\[STDERR\] )?(?:\*.*|[^:]{1,60}: \d{1,3}%|Reading data\.\.\.|Saving data\.\.\.|Output file written|Elapsed Time.*)$"
+)
+
+
+def _without_wbt_noise(text_callback: Optional[Callable[[str], None]]) -> Optional[Callable[[str], None]]:
+    """包一層處理紀錄回呼，濾掉 WhiteboxTools 的開場框與進度行。"""
+    if text_callback is None:
+        return None
+
+    def _callback(line: str) -> None:
+        if not _WBT_NOISE_LINE.match(line.strip()):
+            text_callback(line)
+
+    return _callback
+
+
 def delineate_watershed_whitebox(
     dem_path: Union[str, Path],
     pour_point_coord: Tuple[float, float],
@@ -1531,6 +1537,8 @@ def delineate_watershed_whitebox(
                 "請確認出水口座標與 DEM 是同一個座標系，或以 pour_point_srs 指定出水口的座標系。"
             )
 
+        wbt_log = _without_wbt_noise(text_callback)
+
         # 2. 填窪處理 (BreachDepressionsLeastCost)
         breached_dem = temp_files.new("breached", ".tif")
         cmd_breach = [
@@ -1540,11 +1548,11 @@ def delineate_watershed_whitebox(
             f"--output={breached_dem}",
             "--dist=50",
         ]
-        run_command(cmd_breach, text_callback=text_callback, check=False)
+        run_command(cmd_breach, text_callback=wbt_log, check=False)
         if not breached_dem.exists():
             # 回退使用 FillDepressions
             cmd_fill = [wbt_bin, "--run=FillDepressions", f"--dem={work_dem}", f"--output={breached_dem}"]
-            run_command(cmd_fill, text_callback=text_callback, check=True)
+            run_command(cmd_fill, text_callback=wbt_log, check=True)
 
         if progress_callback:
             progress_callback(30.0, "填窪完成，正在計算 D8 流向與匯流累積。")
@@ -1552,12 +1560,12 @@ def delineate_watershed_whitebox(
         # 3. 計算 D8 水流方向
         d8_pntr = temp_dir / f"{in_dem.stem}_d8_pntr.tif"
         cmd_pntr = [wbt_bin, "--run=D8Pointer", f"--dem={breached_dem}", f"--output={d8_pntr}"]
-        run_command(cmd_pntr, text_callback=text_callback, check=True)
+        run_command(cmd_pntr, text_callback=wbt_log, check=True)
 
         # 4. 計算 D8 匯流累積量
         flow_accum = temp_dir / f"{in_dem.stem}_flow_accum.tif"
         cmd_accum = [wbt_bin, "--run=D8FlowAccumulation", f"--i={d8_pntr}", f"--output={flow_accum}", "--pntr=True"]
-        run_command(cmd_accum, text_callback=text_callback, check=True)
+        run_command(cmd_accum, text_callback=wbt_log, check=True)
 
         # 5. 捕捉出水口至主河道 (SnapPourPoints)
         snapped_shp = temp_files.new("snapped", ".shp")
@@ -1569,7 +1577,7 @@ def delineate_watershed_whitebox(
             f"--output={snapped_shp}",
             f"--snap_dist={snap_distance_m}",
         ]
-        run_command(cmd_snap, text_callback=text_callback, check=False)
+        run_command(cmd_snap, text_callback=wbt_log, check=False)
         final_pour = snapped_shp if snapped_shp.exists() else pour_shp
 
         if progress_callback:
@@ -1584,7 +1592,7 @@ def delineate_watershed_whitebox(
             f"--pour_pts={final_pour}",
             f"--output={watershed_tif}",
         ]
-        run_command(cmd_ws, text_callback=text_callback, check=True)
+        run_command(cmd_ws, text_callback=wbt_log, check=True)
 
         # 7. 將集水區網格向量化為多邊形 (gdal_polygonize)；D8 流向含對角方向，以 8 鄰域相連才不會把集水區拆成碎塊
         watershed_gpkg = out_dir / f"{in_dem.stem}_watershed_boundary.gpkg"

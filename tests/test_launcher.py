@@ -231,6 +231,23 @@ class TestLauncher(unittest.TestCase):
         self.assertTrue((self.app_dir / "workspace_temp").is_dir())
         self.assertTrue((self.app_dir / "config").is_dir())
 
+    def test_starts_when_folders_cannot_be_created(self) -> None:
+        # 程式資料夾唯讀時建不了 workspace_temp；這裡放一個同名的檔案，讓建立資料夾一樣會失敗
+        blocker = self.app_dir / "workspace_temp"
+        if blocker.is_dir():
+            blocker.rmdir()
+        blocker.write_text("x", encoding="utf-8")
+        try:
+            proc = subprocess.Popen([str(self.exe)])
+            try:
+                self.assertEqual(proc.wait(timeout=30), 0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                self.fail("啟動器停在訊息視窗，沒有照常啟動主程式")
+            self._wait_result()
+        finally:
+            blocker.unlink()
+
     def test_debug_uses_console_python_and_waits(self) -> None:
         env = dict(os.environ, WINGLIGHTGIS_READY_EVENT="外面帶進來的")
         proc = subprocess.run([str(self.exe), "--debug", "x"], env=env, timeout=60, cwd=self.tmp_root)

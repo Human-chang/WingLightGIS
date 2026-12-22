@@ -291,22 +291,22 @@ class TestInspectorTaskRunner(IsolatedWorkspaceTestCase):
         tab.opt_pour_srs.set("WGS84 經緯度 (EPSG:4326)")
         tab._set_entry(tab.entry_ws_dem, str(self.data_dir / "dem.tif"))
         tab._set_entry(tab.entry_ws_pour, "121.0, 23.9")
-        tab._set_entry(tab.entry_terrain_dem, str(self.data_dir / "dem.tif"))
+        tab._set_entry(tab.entry_slope_dem, str(self.data_dir / "dem.tif"))
 
         fake_ws = mock.Mock(catchment_area_ha=1.0, catchment_area_m2=10000.0, watershed_polygon=Path("ws.gpkg"))
+        fake_slope = mock.Mock(total_area_ha=1.0, total_area_m2=10000.0, excel_report_path=Path("slope.xlsx"))
         with mock.patch("ui.lab.tab_terrain_hydro.messagebox"), mock.patch("ui.panel_inspector.messagebox"), mock.patch(
             "ui.lab.tab_terrain_hydro.delineate_watershed_whitebox", return_value=fake_ws
-        ) as ws, mock.patch("ui.lab.tab_terrain_hydro.generate_contours", return_value=Path("c.shp")) as contours:
+        ) as ws, mock.patch("ui.lab.tab_terrain_hydro.classify_slope_soil_conservation", return_value=fake_slope) as slope:
             tab._handle_delineate_watershed()
             self._pump_until_idle()
-            tab._handle_generate_contours()
+            tab._handle_classify_slope()
             self._pump_until_idle()
 
         self.assertEqual(ws.call_args[0][1], (121.0, 23.9))
         self.assertEqual(ws.call_args[1]["assigned_srs"], "TWD67_121")
         self.assertEqual(ws.call_args[1]["pour_point_srs"], "WGS84")
-        self.assertEqual(contours.call_args[1]["assigned_srs"], "TWD67_121")
-        self.assertEqual(contours.call_args[1]["interval"], 5.0)
+        self.assertEqual(slope.call_args[1]["assigned_srs"], "TWD67_121")
 
 
 if __name__ == "__main__":

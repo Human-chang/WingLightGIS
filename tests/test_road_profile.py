@@ -8,6 +8,7 @@
 5. 成果 GPKG 帶 DEM 的座標系；中心線座標系不同時先重投影；無標籤 DEM 依範圍推測，
    無標籤中心線視為與 DEM 同座標系 (有指派時照指派)。
 6. 高程查詢經 run_command (隔離環境) 並以標準輸入批次送出座標。
+7. 高程用雙線性內插；內插用到 NoData 時改用點所在那一格的值。
 """
 
 from __future__ import annotations
@@ -280,6 +281,18 @@ class RoadProfileTest(IsolatedWorkspaceTestCase):
         centerline = self._line((250002.5, 2650152.5), (250042.5, 2650152.5))
         with self.assertRaises(ValueError):
             self._run(centerline, dem, station_interval=0.0)
+
+    def test_elevation_between_cell_centres_is_interpolated(self) -> None:
+        # 高程 = 欄號，格心 x = 250002.5 + 5 × 欄；樁號都落在兩格中間 (格線上)
+        grid = east_ramp()
+        grid[9, 8] = -9999.0  # 樁號 40 (x = 250045) 左邊那格是 NoData
+        dem = write_dem(self.data_dir / "高程.tif", grid)
+        centerline = self._line((250005.0, 2650152.5), (250045.0, 2650152.5))
+
+        csv_path, _, _ = self._run(centerline, dem, station_interval=20.0, cross_section_width=0.0)
+
+        # 內插：0 與 1 中間 0.5、4 與 5 中間 4.5；旁邊有 NoData 時內插拿不到值，改用所在格 (欄 9) 的值
+        self.assertEqual([elevation(row) for row in read_csv_rows(csv_path)], [0.5, 4.5, 9.0])
 
     def test_elevations_are_queried_through_run_command_with_stdin(self) -> None:
         dem = write_dem(self.data_dir / "高程.tif", east_ramp())
