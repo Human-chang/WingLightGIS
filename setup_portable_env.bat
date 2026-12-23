@@ -138,6 +138,8 @@ echo.
     openpyxl=3.1 ^
     folium=0.20 ^
     pillow=13.0 ^
+    libfreetype=2.14.3 ^
+    libfreetype6=2.14.3 ^
     "libblas=*=*openblas" ^
     pip
 

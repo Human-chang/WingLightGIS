@@ -56,6 +56,8 @@ jobs:
             "openpyxl=3.1" `
             "folium=0.20" `
             "pillow=13.0" `
+            "libfreetype=2.14.3" `
+            "libfreetype6=2.14.3" `
             "libblas=*=*openblas" `
             "pip"
           if ($LASTEXITCODE -ne 0) { throw "micromamba create failed" }
